@@ -1,62 +1,170 @@
-const courses = [
-    { id: 1, code: "IT-321", title: "Web Technologies", creditHours: 3 },
-    { id: 2, code: "CS-301", title: "Database Systems", creditHours: 3 },
-    { id: 3, code: "IT-311", title: "Computer Networks", creditHours: 3 }
-];
 
-let nextId = 4;
+const { sql, poolPromise } = require("../db");
 
-const getCourses = (req, res) => {
-    res.json(courses);
+const getCourses = async (req, res) => {
+    try {
+        const pool = await poolPromise;
+        const result = await pool.request().query(`
+            SELECT id, code, title,
+                   credit_hours AS creditHours,
+                   department_id AS departmentId,
+                   semester
+            FROM dbo.courses
+            ORDER BY id
+        `);
+
+        res.json(result.recordset);
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
 };
 
-const getCourseById = (req, res) => {
-    const id = Number(req.params.id);
-    const course = courses.find(c => c.id === id);
+const getCourseById = async (req, res) => {
+    try {
+        const pool = await poolPromise;
+        const result = await pool.request()
+            .input("id", sql.Int, Number(req.params.id))
+            .query(`
+                SELECT id, code, title,
+                       credit_hours AS creditHours,
+                       department_id AS departmentId,
+                       semester
+                FROM dbo.courses
+                WHERE id = @id
+            `);
 
-    if (!course) {
-        return res.status(404).json({ message: "Course not found" });
+        if (result.recordset.length === 0) {
+            return res.status(404).json({
+                message: "Course not found"
+            });
+        }
+
+        res.json(result.recordset[0]);
+    } catch (err) {
+        res.status(500).json({ message: err.message });
     }
-
-    res.json(course);
 };
 
-const createCourse = (req, res) => {
-    const { code, title, creditHours } = req.body;
+const createCourse = async (req, res) => {
+    try {
+        const { code, title, creditHours, departmentId, semester } = req.body;
 
-    if (!code || !title || !creditHours) {
-        return res.status(400).json({ message: "Code, title and creditHours are required" });
+        if (!code || !title || creditHours == null) {
+            return res.status(400).json({
+                message: "Code, title and creditHours are required"
+            });
+        }
+
+        const pool = await poolPromise;
+        const result = await pool.request()
+            .input("code", sql.VarChar(20), code)
+            .input("title", sql.VarChar(150), title)
+            .input("creditHours", sql.Int, Number(creditHours))
+            .input("departmentId", sql.Int, departmentId ?? null)
+            .input("semester", sql.Int, semester ?? null)
+            .query(`
+                INSERT INTO dbo.courses
+                    (code, title, credit_hours, department_id, semester)
+                OUTPUT INSERTED.id, INSERTED.code, INSERTED.title,
+                       INSERTED.credit_hours AS creditHours,
+                       INSERTED.department_id AS departmentId,
+                       INSERTED.semester
+                VALUES
+                    (@code, @title, @creditHours, @departmentId, @semester)
+            `);
+
+        res.status(201).json(result.recordset[0]);
+
+    } catch (err) {
+        const errorMessage = (err.message || "").toLowerCase();
+
+        if (
+            err.number === 2627 ||
+            err.number === 2601 ||
+            errorMessage.includes("unique key constraint") ||
+            errorMessage.includes("duplicate key")
+        ) {
+            return res.status(409).json({
+                message: "Course code already exists"
+            });
+        }
+
+        if (err.number === 547) {
+            return res.status(400).json({
+                message: "Invalid department ID or course data"
+            });
+        }
+
+        console.log("SQL ERROR:", err);
+        res.status(500).json({ message: err.message });
     }
-
-    const course = { id: nextId++, code, title, creditHours };
-    courses.push(course);
-    res.status(201).json(course);
 };
 
-const updateCourse = (req, res) => {
-    const id = Number(req.params.id);
-    const index = courses.findIndex(c => c.id === id);
+const updateCourse = async (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        const { code, title, creditHours } = req.body;
 
-    if (index === -1) {
-        return res.status(404).json({ message: "Course not found" });
+        if (!code || !title || creditHours == null) {
+            return res.status(400).json({
+                message: "Code, title and creditHours are required"
+            });
+        }
+
+        const pool = await poolPromise;
+        const result = await pool.request()
+            .input("id", sql.Int, id)
+            .input("code", sql.VarChar(20), code)
+            .input("title", sql.VarChar(150), title)
+            .input("creditHours", sql.Int, Number(creditHours))
+            .query(`
+                UPDATE dbo.courses
+                SET code = @code,
+                    title = @title,
+                    credit_hours = @creditHours
+                OUTPUT INSERTED.id, INSERTED.code, INSERTED.title,
+                       INSERTED.credit_hours AS creditHours,
+                       INSERTED.department_id AS departmentId,
+                       INSERTED.semester
+                WHERE id = @id
+            `);
+
+        if (result.recordset.length === 0) {
+            return res.status(404).json({
+                message: "Course not found"
+            });
+        }
+
+        res.json(result.recordset[0]);
+    } catch (err) {
+        res.status(500).json({ message: err.message });
     }
-
-    const { code, title, creditHours } = req.body;
-
-    courses[index] = { id, code, title, creditHours };
-    res.json(courses[index]);
 };
 
-const deleteCourse = (req, res) => {
-    const id = Number(req.params.id);
-    const index = courses.findIndex(c => c.id === id);
+const deleteCourse = async (req, res) => {
+    try {
+        const pool = await poolPromise;
+        const result = await pool.request()
+            .input("id", sql.Int, Number(req.params.id))
+            .query(`
+                DELETE FROM dbo.courses
+                OUTPUT DELETED.id, DELETED.code, DELETED.title
+                WHERE id = @id
+            `);
 
-    if (index === -1) {
-        return res.status(404).json({ message: "Course not found" });
+        if (result.recordset.length === 0) {
+            return res.status(404).json({
+                message: "Course not found"
+            });
+        }
+
+        res.json({
+            message: "Course deleted",
+            course: result.recordset[0]
+        });
+    } catch (err) {
+        res.status(500).json({ message: err.message });
     }
-
-    const deletedCourse = courses.splice(index, 1);
-    res.json({ message: "Course deleted", course: deletedCourse[0] });
 };
 
 module.exports = {
